@@ -1485,8 +1485,6 @@ app.get('/api/unified_mapping_table/sankey', async (req, res) => {
       JOIN server_tables st ON st.table_id = umt.table_id
       JOIN server_table_fields stf ON stf.field_id = umt.field_id
       WHERE umt.include_in_summary = $1
-        AND st.status = 'active'
-        AND stf.status = 'active'
     `;
 
         const params = [includeInSummary];
@@ -3543,9 +3541,6 @@ const populateUnifiedMappingTable = async () => {
         server_table_fields stf ON st.table_id = stf.table_id
     LEFT JOIN
         unified_mapping_table umt ON s.server_id = umt.server_id AND st.table_id = umt.table_id AND stf.field_id = umt.field_id
-    WHERE
-        st.status = 'active'
-        AND stf.status = 'active'
 	    ON CONFLICT (server_id, table_id, field_id) DO UPDATE SET
 	        display_server_name = CASE
           WHEN unified_mapping_table.display_server_name IS NULL
@@ -3594,6 +3589,8 @@ const populateUnifiedMappingTable = async () => {
     }
 };
 
+// Publication is controlled by include_in_summary. Inactive logger metadata
+// must not hide explicitly published historical observations.
 const insertIntoSummaryTable = async () => {
   const insertQuery = `
     WITH src AS (
@@ -3613,8 +3610,6 @@ const insertIntoSummaryTable = async () => {
       JOIN server_tables st ON st.table_id = umt.table_id
       JOIN server_table_fields stf ON stf.field_id = umt.field_id
       WHERE umt.include_in_summary = TRUE
-        AND st.status = 'active'
-        AND stf.status = 'active'
         AND btrim(umt.display_server_name) <> ''
         AND btrim(umt.display_table_name) <> ''
         AND btrim(umt.display_field_name) <> ''
@@ -4266,8 +4261,6 @@ async function reconcileSummaryTableFromUnified(client) {
       JOIN server_tables st ON st.table_id = umt.table_id
       JOIN server_table_fields stf ON stf.field_id = umt.field_id
       WHERE umt.include_in_summary = TRUE
-        AND st.status = 'active'
-        AND stf.status = 'active'
         AND btrim(umt.display_server_name) <> ''
         AND btrim(umt.display_table_name) <> ''
         AND btrim(umt.display_field_name) <> ''
@@ -4783,8 +4776,6 @@ app.post('/api/unified_mapping_table/bulk-apply', async (req, res) => {
         JOIN server_tables st ON st.table_id = umt.table_id
         JOIN server_table_fields stf ON stf.field_id = umt.field_id
         WHERE ${targetConditions.join(' AND ')}
-          AND st.status = 'active'
-          AND stf.status = 'active'
       )
       UPDATE unified_mapping_table umt
       SET
@@ -4821,7 +4812,7 @@ app.post('/api/unified_mapping_table/bulk-apply', async (req, res) => {
     ];
     const updated = await client.query(updateSql, updateParams);
     if (updated.rowCount === 0) {
-      throw new Error('No active mapping rows matched the selected bulk target.');
+      throw new Error('No mapping rows matched the selected bulk target.');
     }
 
     const updatedIds = updated.rows.map((row) => row.id);
@@ -5059,9 +5050,7 @@ app.get('/api/unified_mapping_table/sankey_with_status', async (req, res) => {
     JOIN server_table_fields stf ON stf.field_id = u.field_id
     WHERE
     u.display_server_name = $1
-    AND u.include_in_summary = true
-    AND st.status = 'active'
-    AND stf.status = 'active';
+    AND u.include_in_summary = true;
     `;
 
         const result = await pool.query(query, [selectedServer]);
@@ -5339,8 +5328,6 @@ app.get('/api/unified_mapping_table/display_servers', async (req, res) => {
       JOIN server_tables st ON st.table_id = umt.table_id
       JOIN server_table_fields stf ON stf.field_id = umt.field_id
       WHERE umt.include_in_summary = true
-        AND st.status = 'active'
-        AND stf.status = 'active'
         AND btrim(umt.display_server_name) <> ''
     `);
         setPublicCache(res, 300);
