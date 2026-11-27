@@ -135,12 +135,20 @@ const toSAST = (utc) => {
 };
 const fmtDate = (d) => String(d || '').slice(0, 10);
 
+const sastToday = () => new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Africa/Johannesburg', year: 'numeric', month: '2-digit', day: '2-digit'
+}).format(new Date());
+
 // ------------- component
 
 const Analytics = () => {
     const [range, setRange] = useState('monthly');
     const [year, setYear]   = useState(new Date().getFullYear());
     const [month, setMonth] = useState(new Date().getMonth() + 1);
+    const [startDate, setStartDate] = useState(() => `${sastToday().slice(0, 7)}-01`);
+    const [endDate, setEndDate] = useState(sastToday);
+    const [report, setReport] = useState(null);
+    const [reportError, setReportError] = useState(false);
 
     const [overview, setOverview] = useState({});
     const [profiles, setProfiles] = useState([]);
@@ -150,17 +158,36 @@ const Analytics = () => {
 
     const [showChartModal, setShowChartModal] = useState(false);
     const [showReportModal, setShowReportModal] = useState(false);
+    const [showInteractionReport, setShowInteractionReport] = useState(false);
     const [showDetailsModal, setShowDetailsModal] = useState(false);
     const [showChartForType, setShowChartForType] = useState(null);
     const [showWhoTop20ForType, setShowWhoTop20ForType] = useState(null);
     const [stackBy, setStackBy] = useState('sector');
     const [detailsContent, setDetailsContent] = useState('');
 
-    // fetch overview
+    const datesValid = range !== 'custom' || Boolean(startDate && endDate && startDate <= endDate);
+    const query = new URLSearchParams(range === 'custom'
+        ? { range, startDate, endDate }
+        : { range, year, month }).toString();
+    const currentReport = report?.query === query ? report.data : null;
+
     useEffect(() => {
-        axios
-            .get(`/api/analytics/overview?range=${range}&year=${year}&month=${month}`)
+        setOverview({});
+        setReport(null);
+        setReportError(false);
+        if (!datesValid) return;
+        const controller = new AbortController();
+        const options = { signal: controller.signal, withCredentials: true };
+        axios.get(`/api/analytics/report?${query}`, options)
+            .then(res => {
+                if (!controller.signal.aborted) setReport({ query, data: res.data });
+            })
+            .catch(() => {
+                if (!controller.signal.aborted) setReportError(true);
+            });
+        axios.get(`/api/analytics/overview?${query}`, options)
             .then((res) => {
+                if (controller.signal.aborted) return;
                 const o = res.data?.overview || {};
                 if (o.detailedInteractions) {
                     o.detailedInteractions = o.detailedInteractions.map(it => ({
@@ -171,8 +198,11 @@ const Analytics = () => {
                 }
                 setOverview(o);
             })
-            .catch(err => console.error('Error fetching analytics data:', err));
-    }, [range, year, month]);
+            .catch(err => {
+                if (!controller.signal.aborted) console.error('Error fetching analytics data:', err);
+            });
+        return () => controller.abort();
+    }, [datesValid, query]);
 
     // site list
     useEffect(() => {
@@ -200,6 +230,13 @@ const Analytics = () => {
 
     // derive date range for profile query
     const profileDates = useMemo(() => {
+        if (range === 'custom') {
+            if (!datesValid) return null;
+            const start = new Date(`${startDate}T00:00:00+02:00`);
+            const end = new Date(`${endDate}T00:00:00+02:00`);
+            if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime())) return null;
+            return { startDate: start.toISOString(), endDate: end.toISOString() };
+        }
         if (range === 'monthly') {
             const start = new Date(Date.UTC(year, month - 1, 1));
             const end   = new Date(Date.UTC(year, month, 1));
@@ -209,19 +246,25 @@ const Analytics = () => {
             const end   = new Date(Date.UTC(year + 1, 0, 1));
             return { startDate: start.toISOString(), endDate: end.toISOString() };
         }
-    }, [range, year, month]);
+    }, [range, year, month, datesValid, startDate, endDate]);
 
     // fetch merged user profiles for visible users
     useEffect(() => {
+        setProfiles([]);
+        if (!profileDates) return;
+        const controller = new AbortController();
         const params = new URLSearchParams();
         if (selectedServer) params.set('serverName', selectedServer);
         params.set('startDate', profileDates.startDate);
         params.set('endDate', profileDates.endDate);
         axios
-            .get(`/api/public/user_profiles_for_analytics?${params.toString()}`)
-            .then(res => setProfiles(res.data || []))
-            .catch(() => setProfiles([]));
-    }, [selectedServer, profileDates.startDate, profileDates.endDate]);
+            .get(`/api/public/user_profiles_for_analytics?${params.toString()}`, { signal: controller.signal })
+            .then(res => {
+                if (!controller.signal.aborted) setProfiles(res.data || []);
+            })
+            .catch(() => {});
+        return () => controller.abort();
+    }, [selectedServer, profileDates]);
 
     // maps
     const heatMapPoints = useMemo(() => {
@@ -371,14 +414,14 @@ const Analytics = () => {
     const stripHtml = (html) =>
         html.replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n\n').replace(/<[^>]+>/g, '').trim();
 
-    const generateReportText = () => {
+    const generateInteractionReport = () => {
         const DI = selectedServer ? filteredInteractions : (overview.detailedInteractions || []);
 
         let report = `<strong>Analytics Report (unique hourly interactions)</strong><br/>`;
-        report += `Range: ${range === 'yearly' ? year : `${month}/${year}`}${selectedServer ? ` — Site: ${selectedServer}` : ''}<br/><br/>`;
+        report += `Range: ${range === 'custom' ? `${startDate} to ${endDate}` : range === 'yearly' ? year : `${month}/${year}`}${selectedServer ? ` — Site: ${selectedServer}` : ''}<br/><br/>`;
         report += `<strong>Totals</strong><br/>`;
         report += `Total website interactions (hourly): ${overview.totalVisits}<br/>`;
-        report += `New Users: ${overview.newUsers}<br/>`;
+        report += `Logged-in active users: ${overview.newUsers}<br/>`;
         report += `Anonymous Users: ${overview.anonymousUsers}<br/>`;
         report += `API Requests: ${overview.apiRequests}<br/>`;
         const totalDownloads = (overview.apiDownloads ?? 0) + (overview.webDownloads ?? 0);
@@ -420,18 +463,42 @@ const Analytics = () => {
         return report;
     };
 
-    const copyReportToClipboard = () => {
-        const html = generateReportText();
-        const txt  = html.replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n\n').replace(/<[^>]+>/g, '').trim();
-        if (navigator.clipboard?.writeText) {
-            navigator.clipboard.writeText(txt).then(() => alert('Report copied!')).catch(() => alert('Failed to copy.'));
-        } else {
-            const ta = document.createElement('textarea');
-            ta.value = txt;
-            document.body.appendChild(ta);
-            ta.select();
-            try { document.execCommand('copy'); alert('Report copied!'); } catch { alert('Failed to copy.'); }
-            document.body.removeChild(ta);
+    const reportText = currentReport ? [
+        'SAEON Observations Monitor analytics',
+        `Reporting period ${currentReport.startDate} to ${currentReport.endDate} (inclusive, SAST)`,
+        'Coverage: All SOM sites',
+        '',
+        `- Registered users: ${currentReport.accounts.total} total, with ${currentReport.accounts.new} new registrations during the period.`,
+        `- Download activity: ${currentReport.downloads.lifetime} lifetime download events. During the period, SOM recorded ${currentReport.downloads.web + currentReport.downloads.api} events (${currentReport.downloads.web} web, ${currentReport.downloads.api} API download requests).`,
+        `- Unique logged-in download users: ${currentReport.downloads.lifetime_users} lifetime and ${currentReport.frequency.once + currentReport.frequency.repeat} during the period.`,
+        `- Download frequency during the period: ${currentReport.frequency.once} users downloaded once and ${currentReport.frequency.repeat} downloaded more than once.`,
+        '- New monitoring sites: No dated onboarding records are available in Analytics.',
+        '',
+        'Country breakdown by account profile (active users, download users)',
+        ...currentReport.countries.map(({ country, users, downloaders }) =>
+            `- ${country}: ${users} active, ${downloaders} downloaded`),
+        ...(currentReport.countries.length ? [] : ['No logged-in activity during the period.'])
+    ].join('\n') : '';
+
+    const displayedReport = showReportModal && showInteractionReport
+        ? stripHtml(generateInteractionReport())
+        : reportText;
+
+    const downloadReport = () => {
+        const url = URL.createObjectURL(new Blob([displayedReport], { type: 'text/plain;charset=utf-8' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `som-${showInteractionReport ? 'interactions' : 'analytics'}-${currentReport.startDate}-to-${currentReport.endDate}.txt`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+
+    const copyReportToClipboard = async () => {
+        try {
+            await navigator.clipboard.writeText(displayedReport);
+            alert('Report copied.');
+        } catch {
+            alert('Could not copy automatically. Select and copy the report text, or download it.');
         }
     };
 
@@ -447,7 +514,9 @@ const Analytics = () => {
     }, [filteredInteractions]);
 
     const formatNumber = (value) => Number(value || 0).toLocaleString();
-    const totalDownloads = (overview.apiDownloads || 0) + (overview.webDownloads || 0);
+    const webDownloads = currentReport?.downloads.web ?? overview.webDownloads ?? 0;
+    const apiDownloads = currentReport?.downloads.api ?? overview.apiDownloads ?? 0;
+    const totalDownloads = webDownloads + apiDownloads;
     const uniquePeople = useMemo(() => {
         const users = new Set();
         filteredInteractions.forEach((item) => {
@@ -509,7 +578,7 @@ const Analytics = () => {
                         and where people need support.
                     </p>
                 </div>
-                <button className="analytics-report-button" onClick={() => setShowReportModal(true)}>
+                <button className="analytics-report-button" disabled={!currentReport} onClick={() => { setShowInteractionReport(false); setShowReportModal(true); }}>
                     Generate report
                 </button>
             </header>
@@ -520,9 +589,10 @@ const Analytics = () => {
                     <select value={range} onChange={(e) => setRange(e.target.value)}>
                         <option value="monthly">Monthly</option>
                         <option value="yearly">Yearly</option>
+                        <option value="custom">Custom date range</option>
                     </select>
                 </label>
-                <label>
+                {range !== 'custom' && <label>
                     Month
                     <select value={month} onChange={(e) => setMonth(Number(e.target.value))} disabled={range === 'yearly'}>
                         {[...Array(12)].map((_, i) => (
@@ -531,8 +601,8 @@ const Analytics = () => {
                             </option>
                         ))}
                     </select>
-                </label>
-                <label>
+                </label>}
+                {range !== 'custom' && <label>
                     Year
                     <select value={year} onChange={(e) => setYear(Number(e.target.value))}>
                         {[...Array(5)].map((_, i) => {
@@ -540,7 +610,17 @@ const Analytics = () => {
                             return <option key={y} value={y}>{y}</option>;
                         })}
                     </select>
-                </label>
+                </label>}
+                {range === 'custom' && <>
+                    <label>
+                        Start date (SAST)
+                        <input type="date" value={startDate} max={endDate || undefined} onChange={e => setStartDate(e.target.value)} />
+                    </label>
+                    <label>
+                        End date (SAST)
+                        <input type="date" value={endDate} min={startDate || undefined} onChange={e => setEndDate(e.target.value)} />
+                    </label>
+                </>}
                 <label>
                     Site
                     <select value={selectedServer} onChange={(e) => setSelectedServer(e.target.value)}>
@@ -558,6 +638,32 @@ const Analytics = () => {
                     </select>
                 </label>
             </section>
+
+            {!datesValid && <p role="status">Enter a start and end date in chronological order.</p>}
+            {reportError && datesValid && <p role="alert">Could not load the reporting totals. Refresh to try again.</p>}
+
+            {currentReport && (
+                <section className="analytics-panel">
+                    <div className="analytics-panel-header">
+                        <div>
+                            <h2>Download frequency</h2>
+                            <p>Logged-in users across all SOM sites for the selected period, including web and API download events.</p>
+                        </div>
+                    </div>
+                    <Bar
+                        aria-label={`Download frequency: ${currentReport.frequency.once} users downloaded once and ${currentReport.frequency.repeat} downloaded multiple times.`}
+                        data={{
+                            labels: ['One download', 'Two or more downloads'],
+                            datasets: [{
+                                label: 'Unique logged-in users',
+                                data: [currentReport.frequency.once, currentReport.frequency.repeat],
+                                backgroundColor: ['#256b67', '#44759c']
+                            }]
+                        }}
+                        options={{ indexAxis: 'y', aspectRatio: 4, scales: { x: { beginAtZero: true, ticks: { precision: 0 } } } }}
+                    />
+                </section>
+            )}
 
             {selectedServer && (
                 <div className="analytics-active-filter">
@@ -580,7 +686,7 @@ const Analytics = () => {
                 <article className="analytics-kpi-card">
                     <span>Downloads</span>
                     <strong>{formatNumber(totalDownloads)}</strong>
-                    <p>{formatNumber(overview.webDownloads)} web downloads, {formatNumber(overview.apiDownloads)} API downloads.</p>
+                    <p>{formatNumber(webDownloads)} web downloads, {formatNumber(apiDownloads)} API download requests across all sites.</p>
                 </article>
                 <article className="analytics-kpi-card">
                     <span>API requests</span>
@@ -775,17 +881,21 @@ const Analytics = () => {
                 </div>
             )}
 
-            {showReportModal && (
+            {showReportModal && currentReport && (
                 <div className="modal-analytics">
                     <div className="modal-analytics-content analytics-modal-v2">
                         <div className="analytics-modal-header">
-                            <h2>Summary Report</h2>
+                            <h2>{showInteractionReport ? 'Interaction Report' : 'Summary Report'}</h2>
                             <div>
-                                <button type="button" onClick={copyReportToClipboard}>Copy</button>
+                                <button type="button" onClick={() => setShowInteractionReport(value => !value)}>
+                                    {showInteractionReport ? 'Show summary' : 'Show interaction details'}
+                                </button>
+                                <button type="button" onClick={copyReportToClipboard}>Copy text</button>
+                                <button type="button" onClick={downloadReport}>Download .txt</button>
                                 <button type="button" onClick={() => setShowReportModal(false)}>Close</button>
                             </div>
                         </div>
-                        <div dangerouslySetInnerHTML={{__html: generateReportText()}} />
+                        <pre className="analytics-report-text">{displayedReport}</pre>
                     </div>
                 </div>
             )}

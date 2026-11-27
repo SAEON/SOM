@@ -2562,18 +2562,93 @@ app.get('/api/public/monitoring/highlights', async (req, res) => {
   }
 });
 
-app.get('/api/analytics/overview', async (req, res) => {
-  const { range = 'monthly' } = req.query;
+function analyticsReportingDates({ range, year, month, startDate, endDate }) {
+  if (range === 'custom') {
+    const isDate = (value) => {
+      if (typeof value !== 'string' || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(value)) return false;
+      const date = new Date(`${value}T00:00:00Z`);
+      return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+    };
+    return isDate(startDate) && isDate(endDate) && startDate <= endDate ? { startDate, endDate } : null;
+  }
   const todaySast = getSastDateParts();
-  const safeYear = /^\d{4}$/.test(String(req.query.year || '')) ? String(req.query.year) : todaySast.year;
-  const safeMonth = /^(0?[1-9]|1[0-2])$/.test(String(req.query.month || ''))
-    ? String(req.query.month).padStart(2, '0')
+  const safeYear = /^[1-9]\d{3}$/.test(String(year || '')) ? String(year) : todaySast.year;
+  const safeMonth = /^(0?[1-9]|1[0-2])$/.test(String(month || ''))
+    ? String(month).padStart(2, '0')
     : todaySast.month;
-  const normalizedRange = range === 'yearly' ? 'yearly' : 'monthly';
-  const startDate = normalizedRange === 'yearly' ? `${safeYear}-01-01` : `${safeYear}-${safeMonth}-01`;
-  const endDate = normalizedRange === 'yearly'
-    ? `${safeYear}-12-31`
-    : `${safeYear}-${safeMonth}-${new Date(Number(safeYear), Number(safeMonth), 0).getDate()}`;
+  if (range === 'yearly') return { startDate: `${safeYear}-01-01`, endDate: `${safeYear}-12-31` };
+  return {
+    startDate: `${safeYear}-${safeMonth}-01`,
+    endDate: `${safeYear}-${safeMonth}-${new Date(Number(safeYear), Number(safeMonth), 0).getDate()}`,
+  };
+}
+
+app.get('/api/analytics/report', async (req, res) => {
+  if (!requireTechnician(req, res)) return;
+  const dates = analyticsReportingDates(req.query);
+  if (!dates) return res.status(400).json({ message: 'Enter a valid start and end date.' });
+
+  try {
+    const { rows: [report] } = await pool.query(`
+      WITH accounts AS (
+        SELECT COUNT(*)::int AS total,
+               (COUNT(*) FILTER (
+                 WHERE created_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Johannesburg')
+                   AND created_at < (($2::date + 1)::timestamp AT TIME ZONE 'Africa/Johannesburg')
+               ))::int AS new
+        FROM public.users
+      ), download_events AS (
+        SELECT user_id, interaction_date,
+               COALESCE(interaction_type = 'api_download'
+                 OR request_path LIKE '/api/public/download%'
+                 OR request_path LIKE '/api/v1/download%', false) AS via_api
+        FROM public.user_interactions
+        WHERE interaction_type IN ('download_data', 'download_table_button_clicked', 'api_download')
+           OR request_path LIKE '/api/public/download%'
+           OR request_path LIKE '/api/v1/download%'
+      ), download_totals AS (
+        SELECT COUNT(*)::int AS lifetime,
+               COUNT(DISTINCT user_id)::int AS lifetime_users,
+               (COUNT(*) FILTER (WHERE interaction_date BETWEEN $1::date AND $2::date AND via_api))::int AS api,
+               (COUNT(*) FILTER (WHERE interaction_date BETWEEN $1::date AND $2::date AND NOT via_api))::int AS web
+        FROM download_events
+      ), downloaders AS (
+        SELECT user_id, COUNT(*) AS downloads
+        FROM download_events
+        WHERE interaction_date BETWEEN $1::date AND $2::date AND user_id IS NOT NULL
+        GROUP BY user_id
+      ), frequency AS (
+        SELECT (COUNT(*) FILTER (WHERE downloads = 1))::int AS once,
+               (COUNT(*) FILTER (WHERE downloads > 1))::int AS repeat
+        FROM downloaders
+      ), countries AS (
+        SELECT COALESCE(NULLIF(BTRIM(u.country), ''), 'Unknown') AS country,
+               COUNT(DISTINCT ui.user_id)::int AS users,
+               COUNT(DISTINCT d.user_id)::int AS downloaders
+        FROM public.user_interactions ui
+        LEFT JOIN public.users u ON u.id = ui.user_id
+        LEFT JOIN downloaders d ON d.user_id = ui.user_id
+        WHERE ui.interaction_date BETWEEN $1::date AND $2::date AND ui.user_id IS NOT NULL
+        GROUP BY 1
+      )
+      SELECT row_to_json(accounts) AS accounts, row_to_json(download_totals) AS downloads,
+             row_to_json(frequency) AS frequency,
+             (SELECT COALESCE(json_agg(countries ORDER BY users DESC, country), '[]'::json) FROM countries) AS countries
+      FROM accounts CROSS JOIN download_totals CROSS JOIN frequency
+    `, [dates.startDate, dates.endDate]);
+    setNoStore(res);
+    return res.json({ ...dates, ...report });
+  } catch (error) {
+    console.error('Error fetching analytics report:', error);
+    return res.status(500).json({ message: 'Failed to fetch analytics report' });
+  }
+});
+
+app.get('/api/analytics/overview', async (req, res) => {
+  if (req.query.range === 'custom' && !requireTechnician(req, res)) return;
+  const dates = analyticsReportingDates(req.query);
+  if (!dates) return res.status(400).json({ message: 'Enter a valid start and end date.' });
+  const { startDate, endDate } = dates;
 
   try {
     // Total Visits

@@ -741,6 +741,7 @@
 
 .analytics-report-button,
 .analytics-controls select,
+.analytics-controls input[type='date'],
 .analytics-active-filter button,
 .analytics-row-actions button,
 .analytics-modal-header button {
@@ -779,11 +780,25 @@
     gap: 6px;
 }
 
-.analytics-controls select {
+.analytics-controls select,
+.analytics-controls input[type='date'] {
     background: #ffffff;
     border: 1px solid #cbdceb;
     color: #1f2937;
     padding: 10px 12px;
+}
+
+.analytics-report-button:disabled {
+    cursor: default;
+    opacity: 0.55;
+}
+
+.analytics-report-text {
+    font: inherit;
+    line-height: 1.6;
+    margin: 18px;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
 }
 
 .analytics-active-filter {
@@ -1016,6 +1031,7 @@
 
 .analytics-modal-header div {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
 }
 
